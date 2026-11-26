@@ -1,89 +1,79 @@
-// Worst Superpower entry runner.
-// Reads entry.txt next to this file, validates it, and copies it byte-for-byte
-// into the output directory (MAKEFUN_OUTPUT_DIR, default /output).
-import { mkdir, readFile, writeFile } from "node:fs/promises";
-import { dirname, join } from "node:path";
-import { fileURLToPath } from "node:url";
+// worst-superpower: writes the one-line entry to the grading output.
+// The entry itself lives in entry.txt next to this file; this program only
+// checks it and copies it, so the text the judge sees is exactly the text
+// stored in the repository, byte for byte.
 
-function fail(message: string): never {
-  console.error(`error: ${message}`);
-  process.exit(1);
+import * as fsp from "node:fs/promises";
+import { dirname as dirOf, join as joinPath } from "node:path";
+import { fileURLToPath as urlToPath } from "node:url";
+
+const ENTRY_FILE = "entry.txt";
+const LONGEST_ALLOWED = 140;
+
+function abort(reason: string): never {
+  throw new Error("worst-superpower: " + reason);
 }
 
-async function main(): Promise<void> {
-  // Resolve entry.txt relative to this file, never relative to the CWD.
-  const here = dirname(fileURLToPath(import.meta.url));
-  const sourcePath = join(here, "entry.txt");
+async function buildEntry(): Promise<void> {
+  const home = dirOf(urlToPath(import.meta.url));
+  const origin = joinPath(home, ENTRY_FILE);
 
   let raw: Buffer;
   try {
-    raw = await readFile(sourcePath);
-  } catch (err) {
-    fail(`cannot read ${sourcePath}: ${(err as Error).message}`);
+    raw = await fsp.readFile(origin);
+  } catch (e) {
+    abort("entry file unreadable: " + origin + " (" + (e as Error).message + ")");
   }
 
-  // Decode as strict UTF-8: invalid sequences must fail loudly, not be
-  // silently replaced.
-  let text: string;
+  let line: string;
   try {
-    text = new TextDecoder("utf-8", { fatal: true }).decode(raw);
+    line = new TextDecoder("utf-8", { fatal: true }).decode(raw);
   } catch {
-    fail(`${sourcePath} is not valid UTF-8`);
+    abort("entry file is not strict UTF-8: " + origin);
   }
 
-  // Validate: exactly one line, 1-140 characters (this bounty's gate,
-  // competition.yaml gate: valid; sealed scorer checks 1-140 UTF-8 chars),
-  // not blank, and no stray leading/trailing whitespace (a padded line
-  // would still pass the gate but reads worse and wastes the economy
-  // the judge scores on).
-  if (text.includes("\r") || text.includes("\n")) {
-    fail("entry must be exactly one line (no CR or LF characters)");
+  if (line.includes("\n") || line.includes("\r")) {
+    abort("entry must be a single line with no line breaks");
   }
-  if (text !== text.trim()) {
-    fail("entry must not start or end with whitespace");
+  const trimmed = line.trim();
+  if (trimmed.length === 0) {
+    abort("entry must not be blank");
   }
-  const chars = [...text].length;
-  if (chars < 1 || chars > 140) {
-    fail(`entry must be 1-140 characters, got ${chars}`);
+  if (line !== trimmed) {
+    abort("entry must not begin or end with spaces");
   }
-  if (text.trim().length === 0) {
-    fail("entry must not be empty or whitespace-only");
+  const size = [...line].length;
+  if (size > LONGEST_ALLOWED) {
+    abort("entry is " + size + " characters; the cap is " + LONGEST_ALLOWED);
   }
 
-  // Write the raw bytes unchanged into the output directory. An env var
-  // set to an empty string counts as unset, so it falls back to /output.
-  // Any filesystem failure here is reported as a clean error, not a stack
-  // trace, so a broken output path is obvious at a glance.
-  const outDir = process.env.MAKEFUN_OUTPUT_DIR?.trim() || "/output";
-  const outPath = join(outDir, "entry.txt");
+  const destDir = (process.env.MAKEFUN_OUTPUT_DIR ?? "").trim() || "/output";
+  const dest = joinPath(destDir, ENTRY_FILE);
   try {
-    await mkdir(outDir, { recursive: true });
-    await writeFile(outPath, raw);
-  } catch (err) {
-    fail(`cannot write ${outPath}: ${(err as Error).message}`);
+    await fsp.mkdir(destDir, { recursive: true });
+    await fsp.writeFile(dest, raw);
+  } catch (e) {
+    abort("cannot write " + dest + " (" + (e as Error).message + ")");
   }
 
-  // Read the output back and confirm it matches the source byte for byte.
-  // Comparing lengths first makes a truncation obvious in the message.
-  let written: Buffer;
+  let back: Buffer;
   try {
-    written = await readFile(outPath);
-  } catch (err) {
-    fail(`cannot read back ${outPath}: ${(err as Error).message}`);
+    back = await fsp.readFile(dest);
+  } catch (e) {
+    abort("cannot read back " + dest + " (" + (e as Error).message + ")");
   }
-  if (written.length !== raw.length || !written.equals(raw)) {
-    fail(
-      `${outPath} (${written.length} bytes) does not match ${sourcePath} (${raw.length} bytes) byte for byte`,
-    );
+  if (!back.equals(raw)) {
+    abort("output differs from source: " + dest + " vs " + origin);
   }
 
-  console.log(`source: ${sourcePath}`);
-  console.log(`output: ${outPath}`);
-  console.log(`characters: ${chars}`);
-  console.log(`bytes: ${raw.length}`);
-  console.log(`entry: ${text}`);
+  console.log("source=" + origin);
+  console.log("output=" + dest);
+  console.log("characters=" + size);
+  console.log("bytes=" + raw.length);
+  console.log("entry=" + line);
 }
 
-main().catch((err: unknown) => {
-  fail(err instanceof Error ? err.message : String(err));
+buildEntry().catch((err: unknown) => {
+  console.error(err instanceof Error ? err.message : String(err));
+  process.exitCode = 1;
 });
